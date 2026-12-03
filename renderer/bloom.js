@@ -825,7 +825,7 @@
         const shot = await window.bloom.capture();
         if (shot?.dataURL && (state.open || state.palOpen)) {
           frostEl.src = shot.dataURL;
-          // place over the display the bud is on (the overlay spans all displays)
+          // Place the capture over the bud's display.
           const rc = shot.rect;
           frostEl.style.left = rc.x + 'px'; frostEl.style.top = rc.y + 'px';
           frostEl.style.width = rc.width + 'px'; frostEl.style.height = rc.height + 'px';
@@ -1336,7 +1336,7 @@
   }, true);
 
   // ---- context menu ----
-  function showCtx(x, y) {
+  function showCtx() {
     state.ctxOpen = true;
     const items = [
       { ic: 'pencil', label: 'Edit Actions', fn: () => window.bloom.openSettings('actions') },
@@ -1356,11 +1356,14 @@
       ctxEl.querySelectorAll('.mi')[mi++].onclick = () => { hideCtx(); it.fn(); };
     }
     ctxEl.classList.add('show');
-    const r = ctxEl.getBoundingClientRect();
-    ctxEl.style.left = Math.min(x + 6, W() - r.width - 10) + 'px';
-    ctxEl.style.top = Math.min(y + 6, H() - r.height - 10) + 'px';
+    positionCtx();
     syncUI();
     setTimeout(() => document.addEventListener('mousedown', ctxAway, { once: true }), 0);
+  }
+  function positionCtx() {
+    const r = ctxEl.getBoundingClientRect();
+    ctxEl.style.left = Math.max(0, Math.min(state.bud.x + budR() + 14, W() - r.width - 10)) + 'px';
+    ctxEl.style.top = Math.max(0, Math.min(state.bud.y + 14, H() - r.height - 10)) + 'px';
   }
   function ctxAway(e) { if (!ctxEl.contains(e.target)) hideCtx(); else setTimeout(() => document.addEventListener('mousedown', ctxAway, { once: true }), 0); }
   function hideCtx() { state.ctxOpen = false; ctxEl.classList.remove('show'); syncUI(); }
@@ -1389,11 +1392,18 @@
   function prettyAccel(a) { return (a || '').replace(/Control/g, 'Ctrl').replace(/\+/g, ' '); }
 
   // ---- ui state sync ----
+  let uiSyncPending = false;
   function syncUI() {
-    window.bloom.uiState({
-      ringOpen: state.open,
-      uiActive: state.palOpen || state.ctxOpen || state.cheatOpen,
-      displayOnly: state.chip.active || state.focusTip || state.toastCount > 0 || notifCards.size > 0
+    if (uiSyncPending) return;
+    uiSyncPending = true;
+    // Replacing a ring closes and opens it in one turn. Keep focus during that handoff.
+    queueMicrotask(() => {
+      uiSyncPending = false;
+      window.bloom.uiState({
+        ringOpen: state.open,
+        uiActive: state.palOpen || state.ctxOpen || state.cheatOpen,
+        displayOnly: state.chip.active || state.focusTip || state.toastCount > 0 || notifCards.size > 0
+      });
     });
   }
 
@@ -1403,13 +1413,13 @@
     stage.style.setProperty('--ox', p.x + 'px');
     stage.style.setProperty('--oy', p.y + 'px');
     if (state.open) refreshVisibility('resize');
+    if (state.ctxOpen) positionCtx();
     if (state.chip.active) renderChip(pinnedNodes());
     if (state.focusTip) { focusTipEl.style.left = p.x + 'px'; focusTipEl.style.top = (p.y - budR() - 16) + 'px'; }
     if (state.toastCount || notifCards.size) positionToasts();   // toasts ride along with the bud
   });
 
   window.bloom.on('summon-ring', d => {
-    if (d.budLocal) state.bud = d.budLocal;
     if (state.palOpen) closePalette();
     if (state.open) closeAll();
     state.dropMode = !!d.dropMode;
@@ -1424,12 +1434,14 @@
   document.addEventListener('dragover', e => {
     if (!state.dropMode) return;
     e.preventDefault();
-    // Dragged well clear of the ring: put it away (the overlay covers the whole screen, so
-    // leaving the window never happens).
+    // Dragged well clear of the ring on this display: put it away.
     const outer = dispR(state.stack[state.stack.length - 1]) + nodeSize();
     if (Math.hypot(e.clientX - state.bud.x, e.clientY - state.bud.y) > outer + 70) { closeAll(); return; }
     const h = hitTest(e.clientX, e.clientY);
     if (h.ri != null) setHover(h.ri, h.ni); else setHover(null);
+  });
+  document.addEventListener('dragleave', e => {
+    if (state.dropMode && !e.relatedTarget) closeAll();
   });
   document.addEventListener('drop', e => {
     if (!state.dropMode) return;
@@ -1451,7 +1463,7 @@
   window.bloom.on('pop-ring', () => popRing());
   window.bloom.on('summon-palette', d => { state.palOpen ? closePalette() : openPalette(d && d.rect); });
   window.bloom.on('focus-custom', d => { if (state.palOpen) closePalette(); openFocusPrompt(d && d.rect); });
-  window.bloom.on('show-ctx', () => showCtx(state.bud.x + budR() + 8, state.bud.y + 8));
+  window.bloom.on('show-ctx', showCtx);
   window.bloom.on('chip-wheel', d => chipWheel(d.dir));
   window.bloom.on('chip-run', () => { if (state.chip.active) runChip(); });
   window.bloom.on('focus-tip', s => focusTip(s));
@@ -1473,6 +1485,13 @@
 
   window.addEventListener('resize', () => {
     if (state.open) refreshVisibility('resize');
+    if (state.ctxOpen) positionCtx();
+  });
+  window.addEventListener('blur', () => {
+    if (state.ctxOpen) hideCtx();
+    if (state.cheatOpen) hideCheat();
+    if (state.open) closeAll();
+    if (state.palOpen) closePalette();
   });
 
   // ---- boot ----

@@ -55,7 +55,7 @@ function placeBud(cx, cy) {
   const s = budWinSize();
   const c = clampCenterToDisplay(cx, cy);
   budWin.setBounds({ x: Math.round(c.x - s / 2), y: Math.round(c.y - s / 2), width: s, height: s });
-  broadcastBudPos();
+  positionOverlay();
 }
 
 let persistTimer = null;
@@ -68,30 +68,29 @@ function persistBud() {
   }, 500);
 }
 
-// The overlay spans the union of every display, so ring coordinates are display-independent.
-function unionBounds() {
-  const ds = screen.getAllDisplays();
-  const x1 = Math.min(...ds.map(d => d.bounds.x));
-  const y1 = Math.min(...ds.map(d => d.bounds.y));
-  const x2 = Math.max(...ds.map(d => d.bounds.x + d.bounds.width));
-  const y2 = Math.max(...ds.map(d => d.bounds.y + d.bounds.height));
-  return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+function budDisplay() {
+  return screen.getDisplayNearestPoint(budCenter());
 }
-let ovBounds = null;
 
-function ensureOverlayBounds() {
+// Cover the bud's monitor so the menu and dial can use that monitor's edges.
+function positionOverlay() {
   if (!overlay || overlay.isDestroyed()) return;
-  const u = unionBounds();
-  if (!ovBounds || u.x !== ovBounds.x || u.y !== ovBounds.y || u.width !== ovBounds.width || u.height !== ovBounds.height) {
-    ovBounds = u;
-    overlay.setBounds(u);
+  const { bounds } = budDisplay();
+  const current = overlay.getContentBounds();
+  // Window managers can round the content size by one pixel.
+  const sizeChanged = Math.abs(bounds.width - current.width) > 1 || Math.abs(bounds.height - current.height) > 1;
+  if (bounds.x !== current.x || bounds.y !== current.y || sizeChanged) {
+    overlay.setContentBounds(bounds);
   }
+  broadcastBudPos();
 }
 
 function broadcastBudPos() {
-  if (!overlay || overlay.isDestroyed() || !ovBounds) return;
+  if (!overlay || overlay.isDestroyed()) return;
   const c = budCenter();
-  overlay.webContents.send('bud-pos', { x: c.x - ovBounds.x, y: c.y - ovBounds.y });
+  // The window manager can move the mapped overlay away from its requested origin.
+  const { x, y } = overlay.getContentBounds();
+  overlay.webContents.send('bud-pos', { x: c.x - x, y: c.y - y });
 }
 
 function createBudWin() {
@@ -120,6 +119,7 @@ function createBudWin() {
   budWin.loadFile('renderer/bud.html');
   // Stay hidden behind the onboarding cards until they're done.
   budWin.once('ready-to-show', () => { if (!cfg.bud.hidden && cfg.seenOnboarding) revealBud(); });
+  budWin.on('move', positionOverlay);
   budWin.on('closed', () => { budWin = null; });
 }
 
@@ -166,9 +166,8 @@ function revealBud() {
 
 // ---- overlay ----
 function createOverlay() {
-  ovBounds = unionBounds();
   overlay = new BrowserWindow({
-    ...ovBounds,
+    ...budDisplay().bounds,
     transparent: true, frame: false, resizable: false, movable: false,
     minimizable: false, maximizable: false, skipTaskbar: true, hasShadow: false,
     type: 'toolbar',
@@ -190,13 +189,19 @@ function createOverlay() {
   if (process.env.BLOOM_WALLPAPER) q.set('wallpaper', process.env.BLOOM_WALLPAPER);
   overlay.loadFile('renderer/index.html', { query: Object.fromEntries(q) });
   // Stay mapped forever to avoid WM map/unmap animations; re-assert setSkipTaskbar since Linux drops the hint on map.
-  overlay.once('ready-to-show', () => { overlay.showInactive(); overlay.setSkipTaskbar(true); });
+  overlay.once('ready-to-show', () => {
+    overlay.showInactive();
+    overlay.setSkipTaskbar(true);
+    positionOverlay();
+  });
+  overlay.on('move', broadcastBudPos);
+  overlay.on('resize', broadcastBudPos);
   if (process.env.BLOOM_DEVTOOLS) overlay.webContents.openDevTools({ mode: 'detach' });
   overlay.on('closed', () => { overlay = null; if (!isQuitting) app.quit(); });
 
-  // Keep the union in sync when monitors are added/removed/rearranged.
+  // Re-evaluate the bud's display when monitors are added, removed, or rearranged.
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) {
-    screen.on(ev, () => { ovBounds = null; ensureOverlayBounds(); broadcastBudPos(); });
+    screen.on(ev, positionOverlay);
   }
 }
 
@@ -206,14 +211,12 @@ function applyOverlayState() {
   budWin?.webContents.send('ui-flags', { ringOpen: uiFlags.ringOpen });
   const { ringOpen, uiActive, displayOnly } = uiFlags;
   if (ringOpen || uiActive) {
-    ensureOverlayBounds();
-    broadcastBudPos();
+    positionOverlay();
     if (!overlay.isVisible()) overlay.showInactive();
     overlay.setIgnoreMouseEvents(false);
     overlay.focus();
   } else if (displayOnly) {     // toasts / scroll-chip: visible but click-through
-    ensureOverlayBounds();
-    broadcastBudPos();
+    positionOverlay();
     if (!overlay.isVisible()) overlay.showInactive();
     // A peek has to take real clicks — Accept/Decline live on the cards. The
     // `forward` option is Windows/macOS only, so on Linux a click-through overlay
@@ -348,16 +351,14 @@ function summonRing() {
   }
   uiFlags.ringOpen = true;      // optimistic, so the window is visible for the bloom animation
   applyOverlayState();
-  const c = budCenter();
-  overlay.webContents.send('summon-ring', { budLocal: { x: c.x - ovBounds.x, y: c.y - ovBounds.y } });
+  overlay.webContents.send('summon-ring', {});
 }
 
 // Work area of the bud's display in overlay-local coords, so the palette centers on that screen.
 function budDisplayRectLocal() {
-  const c = budCenter();
-  const d = screen.getDisplayNearestPoint({ x: Math.round(c.x), y: Math.round(c.y) });
-  const wa = d.workArea;
-  return { x: wa.x - ovBounds.x, y: wa.y - ovBounds.y, width: wa.width, height: wa.height };
+  const wa = budDisplay().workArea;
+  const { x, y } = overlay.getContentBounds();
+  return { x: wa.x - x, y: wa.y - y, width: wa.width, height: wa.height };
 }
 
 function summonPalette() {
@@ -1655,7 +1656,7 @@ function wireIPC() {
 
   ipcMain.handle('capture', async () => {
     try {
-      const disp = screen.getDisplayNearestPoint(budCenter());
+      const disp = budDisplay();
       const { width, height } = disp.size;
       const sources = await desktopCapturer.getSources({
         types: ['screen'],
@@ -1663,11 +1664,11 @@ function wireIPC() {
       });
       const src = sources.find(s => String(s.display_id) === String(disp.id)) || sources[0];
       if (!src) return null;
-      const u = ovBounds || unionBounds();
-      // Rect of this display inside the overlay's union coordinate space.
+      const { x, y } = overlay.getContentBounds();
+      // Rect of this display in overlay coordinates.
       return {
         dataURL: src.thumbnail.toDataURL(),
-        rect: { x: disp.bounds.x - u.x, y: disp.bounds.y - u.y, width: disp.bounds.width, height: disp.bounds.height }
+        rect: { x: disp.bounds.x - x, y: disp.bounds.y - y, width: disp.bounds.width, height: disp.bounds.height }
       };
     } catch { return null; }
   });
@@ -1919,12 +1920,7 @@ function summonFileRing(paths) {
   const menu = paths.length > 1 ? converters.menuForMany(paths) : converters.menuFor(paths[0]);
   uiFlags.ringOpen = true;
   applyOverlayState();
-  const c = budCenter();
-  overlay.webContents.send('summon-ring', {
-    budLocal: { x: c.x - ovBounds.x, y: c.y - ovBounds.y },
-    filePaths: paths,
-    menu
-  });
+  overlay.webContents.send('summon-ring', { filePaths: paths, menu });
 }
 
 // Mid-drag the path is still hidden from us, so the ring waits and the overlay reads the file on drop.
@@ -1932,8 +1928,7 @@ function summonConvertRing(menu) {
   if (!overlay) return;
   uiFlags.ringOpen = true;
   applyOverlayState();
-  const c = budCenter();
-  overlay.webContents.send('summon-ring', { budLocal: { x: c.x - ovBounds.x, y: c.y - ovBounds.y }, menu, dropMode: true });
+  overlay.webContents.send('summon-ring', { menu, dropMode: true });
 }
 
 // ---- boot ----
@@ -2009,8 +2004,8 @@ if (gotLock) {
     session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media' || perm === 'audioCapture');
     // X11 transparency needs a beat after ready before creating windows
     if (IS_LINUX) await sleep(300);
-    createOverlay();
     createBudWin();
+    createOverlay();
     createVoiceWin();
     if (!cfg.seenOnboarding) createOnboardWin();
     try { createTray(blankIcon()); } catch { /* no tray in this environment */ }
