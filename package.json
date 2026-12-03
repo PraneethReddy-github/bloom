@@ -1,7 +1,7 @@
 {
   "name": "bloom",
   "productName": "Bloom",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Everything, one bloom away. A floating, layered, glass quick-action launcher.",
   "author": "Bloom",
   "main": "main.js",
@@ -37,7 +37,7 @@
     "utif2": "^4.1.0"
   },
   "optionalDependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.8.11"
   },
   "overrides": {
     "@xenova/transformers": {

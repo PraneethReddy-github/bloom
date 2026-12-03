@@ -749,7 +749,10 @@ async function checkForUpdates(silent) {
   const up = getUpdater();
   if (!up) { if (!silent) broadcast('update-status', { event: 'error', info: { message: 'Updater unavailable (run a packaged build)' } }); return; }
   applyUpdateChannel(up);
-  try { await up.checkForUpdates(); }
+  try {
+    const result = await up.checkForUpdates();
+    if (!result && !silent) broadcast('update-status', { event: 'error', info: { message: 'Updates are available in installed builds of Bloom.' } });
+  }
   catch (e) { if (!silent) broadcast('update-status', { event: 'error', info: { message: String(e?.message || e) } }); }
 }
 
